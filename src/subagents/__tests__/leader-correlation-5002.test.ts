@@ -166,6 +166,45 @@ describe('#5002 leader/child correlation', () => {
     }
   });
 
+  it('lets later pending non-complete activity clear an earlier fallback completion', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-pending-reactivation-'));
+    try {
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'canonical',
+        threadId: 'explore-child',
+        turnId: 'child-turn-1',
+        timestamp: '2026-12-27T00:00:00.000Z',
+        mode: 'explore',
+        completed: true,
+        completionSource: 'notify-fallback-watcher',
+      });
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'canonical',
+        threadId: 'explore-child',
+        turnId: 'child-turn-2',
+        timestamp: '2026-12-27T00:00:05.000Z',
+        mode: 'explore',
+      });
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical'],
+        childThreadId: 'explore-child',
+        parentThreadId: 'root',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+        timestamp: '2026-12-27T00:01:00.000Z',
+      });
+      const child = (await readSubagentTrackingState(cwd)).sessions.canonical?.threads['explore-child'];
+      assert.equal(child?.kind, 'subagent');
+      assert.equal(child?.last_turn_id, 'child-turn-2');
+      assert.equal(child?.completed_at, undefined);
+      assert.equal(child?.last_completed_turn_id, undefined);
+      assert.equal(child?.completion_source, undefined);
+      assert.equal(child?.status, undefined);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('repairs a false child leader when the verified root has no thread entry yet', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-repair-missing-root-'));
     try {

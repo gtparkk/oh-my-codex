@@ -150,6 +150,8 @@ export interface RecordSubagentTurnInput {
   agentPath?: string;
   kind?: 'leader' | 'subagent';
   leaderThreadId?: string;
+  /** Selected pointer root/alias ids verified for this event; untyped turns may only trust a leader row whose id is proven. */
+  verifiedLeaderThreadIds?: readonly string[];
   nativeStarted?: boolean;
   completed?: boolean;
   completionSource?: string;
@@ -1392,14 +1394,27 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   // It must never create a new thread, because inferring `kind: 'leader'` for
   // the first unclassified notification promotes an arbitrary child and hides
   // its true root. New threads require explicit classification from a caller
-  // with verified root/child context.
-  const existingLeaderMatch = !existingThread && Boolean(existingLeaderThreadId) && existingLeaderThreadId === threadId;
-  if (!existingThread && !requestedKind && !existingLeaderMatch) {
+  // with verified root/child context. An existing Leader row is likewise only
+  // trusted when the caller supplies selected-pointer root/alias proof for it.
+  const verifiedLeaderThreadIds = input.verifiedLeaderThreadIds === undefined
+    ? undefined
+    : new Set(input.verifiedLeaderThreadIds.map((id) => id.trim()).filter(Boolean));
+  const hasSelectedLeaderProof = verifiedLeaderThreadIds === undefined || verifiedLeaderThreadIds.has(threadId);
+  const existingLeaderMatch = !existingThread && Boolean(existingLeaderThreadId)
+    && existingLeaderThreadId === threadId && hasSelectedLeaderProof;
+  const existingLeaderRowUnproven = requestedKind === undefined
+    && existingThread?.kind === 'leader' && !hasSelectedLeaderProof;
+  if (existingLeaderRowUnproven || (!existingThread && !requestedKind && !existingLeaderMatch)) {
     return recordUnclassifiedSubagentTurn(normalized, sessionId, threadId, input, timestamp);
   }
   const pendingTurns = unclassifiedTurnsForThread(normalized, sessionId, threadId);
   const latestPendingTurn = pendingTurns[pendingTurns.length - 1];
-  const latestPendingCompletedTurn = [...pendingTurns].reverse().find((turn) => turn.completed === true);
+  // Replay pending lifecycle evidence in order: a later non-complete turn clears
+  // an earlier completion, matching classified-thread reactivation semantics.
+  let resolvedPendingCompletion: UnclassifiedSubagentTurn | undefined;
+  for (const turn of pendingTurns) {
+    resolvedPendingCompletion = turn.completed === true ? turn : undefined;
+  }
   const earliestPendingTimestamp = pendingTurns.reduce<string | undefined>((earliest, turn) => (
     !earliest || turn.timestamp < earliest ? turn.timestamp : earliest
   ), undefined);
@@ -1437,7 +1452,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const status = requestedStatus
     ?? (input.completed ? 'closed' : undefined)
     ?? (clearsPriorCompletion || activityOnly ? undefined : preservedStatus)
-    ?? (latestPendingCompletedTurn ? 'closed' : undefined);
+    ?? (resolvedPendingCompletion ? 'closed' : undefined);
   let finalOutputRefs = kind === 'subagent'
     ? mergeSubagentFinalOutputReferences(existingThread?.final_output_refs, input.finalOutputRef)
     : undefined;
@@ -1458,11 +1473,11 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     ? null
     : Object.keys(preservedCompletion).length > 0
       ? preservedCompletion
-      : latestPendingCompletedTurn
+      : resolvedPendingCompletion
         ? {
-            completed_at: latestPendingCompletedTurn.timestamp,
-            ...(latestPendingCompletedTurn.turn_id ? { last_completed_turn_id: latestPendingCompletedTurn.turn_id } : {}),
-            ...(latestPendingCompletedTurn.completion_source ? { completion_source: latestPendingCompletedTurn.completion_source } : {}),
+            completed_at: resolvedPendingCompletion.timestamp,
+            ...(resolvedPendingCompletion.turn_id ? { last_completed_turn_id: resolvedPendingCompletion.turn_id } : {}),
+            ...(resolvedPendingCompletion.completion_source ? { completion_source: resolvedPendingCompletion.completion_source } : {}),
           }
         : {};
   const nextThread: TrackedSubagentThread = {

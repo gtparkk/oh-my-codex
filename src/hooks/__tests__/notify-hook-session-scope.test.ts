@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url';
 import { VISUAL_NEXT_ACTIONS_LIMIT } from '../../visual/constants.js';
 import { writeSessionStart } from '../session.js';
 import { readAllState } from '../../hud/state.js';
-import { readSubagentTrackingState, recordSubagentTurnForSession, recordNativeSubagentAuthorityObservation } from '../../subagents/tracker.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession, recordNativeSubagentAuthorityObservation, subagentTrackingPath } from '../../subagents/tracker.js';
 
 function runNotifyHook(payload: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) {
   const testDir = dirname(fileURLToPath(import.meta.url));
@@ -793,6 +793,62 @@ esac
       assert.equal(resolvedChild?.completion_source, 'notify-fallback-watcher');
       assert.equal(resolvedChild?.status, 'closed');
       assert.ok(resolvedChild?.completed_at);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not trust a preseeded false Leader row for untyped notify ownership', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-preseeded-false-leader-'));
+    try {
+      const sessionId = 'sess-preseeded-false-leader';
+      const root = 'codex-root-false-leader';
+      const child = 'codex-explore-false-leader';
+      await writeSessionStart(wd, sessionId, { nativeSessionId: root, pid: process.pid });
+      const trackingPath = subagentTrackingPath(wd);
+      await mkdir(dirname(trackingPath), { recursive: true });
+      await writeFile(trackingPath, JSON.stringify({
+        schemaVersion: 1,
+        sessions: {
+          [sessionId]: {
+            session_id: sessionId,
+            leader_thread_id: child,
+            updated_at: '2026-12-27T00:00:00.000Z',
+            threads: {
+              [child]: {
+                thread_id: child,
+                kind: 'leader',
+                first_seen_at: '2026-12-27T00:00:00.000Z',
+                last_seen_at: '2026-12-27T00:00:00.000Z',
+                completion_source: 'notify-fallback-watcher',
+                turn_count: 1,
+              },
+            },
+          },
+        },
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        session_id: sessionId,
+        thread_id: child,
+        turn_id: 'child-turn-untyped',
+        input_messages: [],
+        last_assistant_message: 'child done',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const turnsLogPath = join(wd, '.omx', 'logs', `turns-${new Date().toISOString().split('T')[0]}.jsonl`);
+      const entries = (await readFile(turnsLogPath, 'utf-8')).trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+      const logged = entries.find((entry) => entry.turn_id === 'child-turn-untyped');
+      assert.equal(logged?.ownership, 'unknown');
+
+      const after = await readSubagentTrackingState(wd);
+      assert.equal(after.unclassified_turns?.length, 1);
+      assert.equal(after.unclassified_turns?.[0]?.ownership, 'unknown');
+      assert.equal(after.unclassified_turns?.[0]?.thread_id, child);
+      assert.equal(after.sessions[sessionId]?.threads[child]?.kind, 'leader');
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

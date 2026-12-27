@@ -772,8 +772,10 @@ async function main() {
           ? (await readSubagentTrackingState(cwd).catch(() => null))
             ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
           : undefined;
-        if (existingThread?.kind === 'leader' || existingThread?.kind === 'subagent') {
-          turnOwnership = existingThread.kind;
+        if (existingThread?.kind === 'subagent') {
+          turnOwnership = 'subagent';
+        } else if (existingThread?.kind === 'leader' && isVerifiedLeaderThread) {
+          turnOwnership = 'leader';
         }
         const preserveTerminalNativeChild = existingThread?.kind === 'subagent'
           && existingThread.completed_at !== undefined
@@ -790,6 +792,7 @@ async function main() {
           const trackingState = await recordSubagentTurnForSession(cwd, {
             sessionId: effectiveSessionId,
             threadId,
+            ...(leaderWriteDecision ? { verifiedLeaderThreadIds: leaderWriteDecision.verifiedLeaderThreadIds } : {}),
             ...(isVerifiedLeaderThread ? { kind: 'leader' as const, leaderThreadId: threadId } : {}),
             ...(turnId ? { turnId } : {}),
             timestamp: new Date().toISOString(),
@@ -803,9 +806,11 @@ async function main() {
               : {}),
           });
           const trackedThread = trackingState.sessions[effectiveSessionId]?.threads[threadId];
-          turnOwnership = trackedThread?.kind === 'leader' || trackedThread?.kind === 'subagent'
-            ? trackedThread.kind
-            : 'unknown';
+          turnOwnership = trackedThread?.kind === 'subagent'
+            ? 'subagent'
+            : trackedThread?.kind === 'leader' && isVerifiedLeaderThread
+              ? 'leader'
+              : 'unknown';
         }
       }
     } catch {
