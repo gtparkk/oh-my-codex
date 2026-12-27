@@ -7007,7 +7007,16 @@ export function onHookEvent(event) {
           threads?: Record<string, { kind?: string; mode?: string }>;
         }>;
       };
-      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, leaderNativeSessionId);
+      assert.equal(
+        tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id,
+        undefined,
+        "an unverified parent-only partition must stay unknown rather than becoming a leader boundary (#5002)",
+      );
+      assert.equal(
+        tracking.sessions?.[leaderNativeSessionId]?.threads?.[leaderNativeSessionId],
+        undefined,
+        "an unverified parent thread must not be promoted to a leader row (#5002)",
+      );
       assert.equal(tracking.sessions?.[leaderNativeSessionId]?.threads?.[childNativeSessionId]?.kind, "subagent");
 
       await dispatchCodexNativeHook(
